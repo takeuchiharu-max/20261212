@@ -21,7 +21,17 @@
   <p class="lead">実在の地図の上に、自分だけの街をつくろう。</p>
   <div class="mode-card">
     <b>東京23区まるごと</b>
-    <p>23区全体が舞台。拡大した場所から、実在の建物と道路を読み込み、今の東京を作り替えていけます。</p>
+    <p>23区全体が舞台。今の東京を作り替えることも、建物のない地形から一からつくることもできます。</p>
+    <fieldset>
+      <legend>時代</legend>
+      <label><input type="radio" name="era" value="modern" checked> 現代</label>
+      <label><input type="radio" name="era" value="edo"> 江戸時代（運河があったころ）</label>
+    </fieldset>
+    <fieldset>
+      <legend>読み込むもの</legend>
+      <label><input type="radio" name="load" value="real" checked> 実在の建物と道路（拡大した場所から）</label>
+      <label><input type="radio" name="load" value="terrain"> 地形だけ（海・川・池。建物と道路なし）</label>
+    </fieldset>
     <button id="goTokyo" class="primary" type="button">東京23区で遊ぶ</button>
   </div>
   <h2 class="sub">好きな場所（1.6km四方）で遊ぶ</h2>
@@ -36,6 +46,7 @@
     <legend>実在のデータ</legend>
     <label><input type="checkbox" id="optRoads" checked> 実在の道路を使う</label>
     <label><input type="checkbox" id="optBld" checked> 実在の建物・公園を残す</label>
+    <small class="hint">両方外すと、地形（海・川・池）だけになります</small>
   </fieldset>
   <fieldset>
     <legend>モード</legend>
@@ -70,6 +81,7 @@
   <div class="panel menu">
     <button id="undo" type="button">元に戻す</button>
     <button id="budgetBtn" type="button">予算・ルール</button>
+    <button id="mapBtn" type="button" hidden>今の地図を重ねる</button>
     <button id="helpBtn" type="button">遊び方</button>
     <button id="saveBtn" type="button">保存</button>
     <button id="newBtn" type="button">場所を変える</button>
@@ -123,6 +135,7 @@
 </div>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="edo.js"></script>
 <script src="game.js"></script>
 </body>
 </html>

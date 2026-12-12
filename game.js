@@ -50,28 +50,31 @@ let S = null, D = null;
 let playing = false, speed = 1, tool = TOOLS[0], drag = null, hover = null, lastCw = 0;
 let undoStack = [], pendingName = null, warned = false;
 let queue = [], loadingChunk = -1, failedUntil = 0;
-const chunkImg = new Map(), dirtyChunks = new Set();
+const chunkImg = new Map(), baseImg = new Map(); // 縮小表示・地形表示用の区画ごとの画像
+const invalidate = (ck, base) => { chunkImg.delete(ck); if (base) baseImg.delete(ck); };
+const LAND = { modern: [238, 240, 228, 255], edo: [234, 223, 195, 255] };
+const WATER = { modern: [160, 203, 230, 255], edo: [121, 170, 196, 255] };
 
 function newState(mode, W, H, origin) {
   const n = W * H, CW = Math.ceil(W / CK), CHn = Math.ceil(H / CK);
   return { v: 2, mode, name: '', W, H, CW, CHn, origin,
     type: new Uint8Array(n), level: new Uint8Array(n), water: new Uint8Array(n), real: new Uint8Array(n),
     ward: new Uint8Array(n), loaded: new Uint8Array(CW * CHn), chunkWard: new Uint8Array(CW * CHn),
-    wards: [], opt: { roads: true, bld: true },
+    wards: [], opt: { roads: true, bld: true }, era: 'modern', terrain: false, box: null, year0: 2027,
     money: 20000, month: 0, taxR: 9, taxC: 9, taxI: 9, sandbox: false };
 }
 function initDerived() {
   const n = S.W * S.H;
   D = { acc: new Uint8Array(n), pw: new Uint8Array(n), val: new Uint8Array(n), reg: null,
     pop: 0, cj: 0, ij: 0, inc: 0, exp: 0, dem: { r: 1, c: .5, i: .7 } };
-  chunkImg.clear(); dirtyChunks.clear(); queue = []; loadingChunk = -1;
+  chunkImg.clear(); baseImg.clear(); queue = []; loadingChunk = -1;
   updateRegion();
 }
 
 // ===== 地図 =====
 const map = L.map('map', { zoomControl: false, zoomAnimation: false, zoomSnap: .25, zoomDelta: .5, minZoom: 3, maxZoom: 19, worldCopyJump: true })
   .setView([PRESETS[0][1], PRESETS[0][2]], 15);
-L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
+const tiles = L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
   subdomains: 'abcd', maxZoom: 20,
   attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>',
 }).addTo(map);
@@ -155,6 +158,38 @@ function strokeLine(g, clip, f) {
     }
   }
 }
+function strokeWide(g, w, clip, f) { // 幅のある線（運河・川）
+  if (w <= 1) { strokeLine(g, clip, f); return; }
+  const r = w / 2, R = Math.ceil(r);
+  for (let k = 1; k < g.length; k++) {
+    const [ax, ay] = g[k - 1], [bx, by] = g[k];
+    const steps = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) / .25));
+    for (let s = 0; s <= steps; s++) {
+      const px = ax + (bx - ax) * s / steps, py = ay + (by - ay) * s / steps;
+      for (let y = Math.floor(py) - R; y <= Math.floor(py) + R; y++) for (let x = Math.floor(px) - R; x <= Math.floor(px) + R; x++) {
+        if (x < clip.x0 || y < clip.y0 || x >= clip.x1 || y >= clip.y1) continue;
+        if ((x + .5 - px) ** 2 + (y + .5 - py) ** 2 <= r * r) f(y * S.W + x);
+      }
+    }
+  }
+}
+const isWaterArea = t => t.natural === 'water' || t.waterway === 'riverbank' || t.landuse === 'reservoir';
+const isWaterLine = t => (t.waterway === 'river' || t.waterway === 'canal') && !t.tunnel;
+// 川・池・運河を水面にする。exclude に名前が合うものは使わない
+function importWater(els, clip, exclude) {
+  const conv = geom => geom.map(p => toGrid(p.lat, p.lon)), set = i => { S.water[i] = 1; };
+  for (const el of els) {
+    const t = el.tags || {};
+    if (exclude && exclude.test(t.name || '')) continue;
+    if (el.type === 'way' && el.geometry) {
+      if (isWaterArea(t)) scanFill([conv(el.geometry)], clip, set);
+      else if (isWaterLine(t)) strokeWide(conv(el.geometry), t.waterway === 'canal' ? 2 : 1.2, clip, set);
+    } else if (el.type === 'relation' && el.members && isWaterArea(t)) {
+      const outs = el.members.filter(m => m.role === 'outer' && m.geometry).map(m => conv(m.geometry));
+      for (const r of joinRings(outs)) scanFill([r], clip, set);
+    }
+  }
+}
 function joinRings(ways) {
   const same = (a, b) => Math.abs(a[0] - b[0]) < 1e-7 && Math.abs(a[1] - b[1]) < 1e-7;
   const pool = ways.map(w => w.slice()), rings = [];
@@ -182,25 +217,20 @@ function classify(t, lu) {
 
 // 1区画ぶんの実在データを街に取り込む
 function importChunk(data, clip) {
-  const water = [], park = [], bld = [], roads = [], lus = [];
+  const park = [], bld = [], roads = [], lus = [];
   const conv = geom => geom.map(p => toGrid(p.lat, p.lon));
+  importWater(data.elements || [], clip);
   for (const el of data.elements || []) {
     const t = el.tags || {};
-    if (el.type === 'way' && el.geometry) {
-      const g = conv(el.geometry);
-      if (t.highway) roads.push(g);
-      else if (t.building) bld.push([g, t]);
-      else if (t.natural === 'water' || t.waterway === 'riverbank' || t.landuse === 'reservoir') water.push(g);
-      else if (t.leisure === 'park') park.push(g);
-      else if (LANDUSE[t.landuse]) lus.push([g, LANDUSE[t.landuse]]);
-    } else if (el.type === 'relation' && el.members) {
-      const outs = el.members.filter(m => m.role === 'outer' && m.geometry).map(m => conv(m.geometry));
-      water.push(...joinRings(outs));
-    }
+    if (el.type !== 'way' || !el.geometry || isWaterArea(t) || isWaterLine(t)) continue;
+    const g = conv(el.geometry);
+    if (t.highway) roads.push(g);
+    else if (t.building) bld.push([g, t]);
+    else if (t.leisure === 'park') park.push(g);
+    else if (LANDUSE[t.landuse]) lus.push([g, LANDUSE[t.landuse]]);
   }
   const cw = clip.x1 - clip.x0, lu = new Uint8Array(cw * (clip.y1 - clip.y0));
   const li = i => (((i / S.W) | 0) - clip.y0) * cw + (i % S.W - clip.x0);
-  for (const g of water) scanFill([g], clip, i => { S.water[i] = 1; });
   if (S.opt.bld) {
     for (const [g, z] of lus) scanFill([g], clip, i => { lu[li(i)] = z; });
     for (const g of park) scanFill([g], clip, i => { if (S.ward[i]) { S.type[i] = PARK; S.level[i] = 0; S.real[i] = 1; } });
@@ -227,7 +257,7 @@ function chunkQuery(ck) {
 way["highway"~"${HIGHWAY}"](${bb});
 way["building"](${bb});
 way["natural"="water"](${bb});way["waterway"="riverbank"](${bb});way["landuse"="reservoir"](${bb});
-relation["natural"="water"](${bb});
+way["waterway"~"^(river|canal)$"](${bb});relation["natural"="water"](${bb});
 way["leisure"="park"](${bb});
 way["landuse"~"^(residential|commercial|retail|industrial)$"](${bb}););out geom;`;
 }
@@ -242,19 +272,25 @@ function simplify(ring) { // 15m より近い点を間引く
   out.push(ring[ring.length - 1]);
   return out;
 }
-async function loadTokyo(progress) {
-  const q = `[out:json][timeout:180];
+async function loadTokyo(progress, era, terrain) {
+  const B = TOKYO_BBOX;
+  const q = `[out:json][timeout:240];
 area["name"="東京都"]["admin_level"="4"]->.t;
 relation(area.t)["boundary"="administrative"]["admin_level"="7"]["name"~"区$"];out geom;
-way["natural"="coastline"](${TOKYO_BBOX});out geom;`;
+way["natural"="coastline"](${B});out geom;` + (terrain ? `
+(way["natural"="water"](${B});way["waterway"="riverbank"](${B});relation["natural"="water"](${B});
+way["waterway"~"^(river|canal)$"](${B}););out geom;` : '');
   const data = await overpass(q, progress);
-  const wards = [], coast = [];
+  const wards = [], coast = [], waters = [];
   for (const el of data.elements || []) {
-    if (el.type === 'relation' && el.members) {
+    const tg = el.tags || {};
+    if (tg.natural === 'coastline') coast.push(el.geometry || []);
+    else if (tg.boundary !== 'administrative') waters.push(el);
+    else if (el.type === 'relation' && el.members) {
       const outs = el.members.filter(m => m.role === 'outer' && m.geometry).map(m => m.geometry.map(p => [p.lat, p.lon]));
       const rings = joinRings(outs).filter(r => r.length > 3).map(simplify);
-      if (rings.length) wards.push({ name: (el.tags && el.tags.name) || '', rings });
-    } else if (el.type === 'way' && el.geometry) coast.push(el.geometry);
+      if (rings.length) wards.push({ name: tg.name || '', rings });
+    }
   }
   if (wards.length < 20) throw new Error('23区の境界が見つかりませんでした（' + wards.length + '区）');
   let s = 90, n = -90, w = 180, e = -180;
@@ -264,12 +300,25 @@ way["natural"="coastline"](${TOKYO_BBOX});out geom;`;
   const m = .004, origin = makeOrigin(n + m, w - m, (s + n) / 2);
   const W = Math.ceil((e - w + 2 * m) * origin.mLng / CELL), H = Math.ceil((n - s + 2 * m) * origin.mLat / CELL);
   S = newState('tokyo', W, H, origin);
-  S.name = '東京23区';
+  S.era = era; S.terrain = terrain;
+  S.name = era === 'edo' ? '江戸（東京23区）' : '東京23区';
+  S.year0 = era === 'edo' ? 1800 : 2027;
   S.wards = wards;
-  const all = { x0: 0, y0: 0, x1: W, y1: H };
-  wards.forEach((wd, k) => scanFill(wd.rings.map(r => r.map(([la, lo]) => toGrid(la, lo))), all, i => { S.ward[i] = k + 1; }));
-  fillSea(coast.map(g => g.map(p => toGrid(p.lat, p.lon))));
+  const all = { x0: 0, y0: 0, x1: W, y1: H }, g = r => r.map(([la, lo]) => toGrid(la, lo));
+  wards.forEach((wd, k) => scanFill(wd.rings.map(g), all, i => { S.ward[i] = k + 1; }));
+  if (era === 'edo') {
+    const ED = window.EDO;
+    fillSea([g(ED.coast)]);
+    if (terrain) importWater(waters, all, ED.exclude);
+    for (const c of ED.canals) strokeWide(g(c.pts), c.w, all, i => { S.water[i] = 1; });
+    for (const p of ED.ponds) scanFill([g(p.ring)], all, i => { S.water[i] = 1; });
+    for (const p of ED.islands) scanFill([g(p.ring)], all, i => { S.water[i] = 0; });
+  } else {
+    fillSea(coast.map(c => c.map(p => toGrid(p.lat, p.lon))));
+    if (terrain) importWater(waters, all);
+  }
   for (let i = 0; i < W * H; i++) if (S.ward[i]) S.chunkWard[ckOf(i)] = 1;
+  if (terrain) S.loaded.fill(2); // 地形だけなら、もう全部読み込み済み
 }
 function fillSea(lines) {
   const n = S.W * S.H, wall = new Uint8Array(n), all = { x0: 0, y0: 0, x1: S.W, y1: S.H };
@@ -295,14 +344,19 @@ const playable = i => {
   const ck = ckOf(i);
   return (S.ward[i] || S.water[i]) && (S.loaded[ck] === 2 || !S.chunkWard[ck]);
 };
-function updateRegion() { // 計算が必要な範囲 = 読み込み済み区画を囲む長方形
-  let x0 = Infinity, y0 = Infinity, x1 = -1, y1 = -1;
-  for (let ck = 0; ck < S.loaded.length; ck++) {
-    if (S.loaded[ck] !== 2) continue;
-    const c = chunkClip(ck);
-    x0 = Math.min(x0, c.x0); y0 = Math.min(y0, c.y0); x1 = Math.max(x1, c.x1); y1 = Math.max(y1, c.y1);
+function expandBox(x0, y0, x1, y1) { // 街に何かがある範囲を広げる
+  const b = S.box;
+  if (b && x0 >= b.x0 && y0 >= b.y0 && x1 <= b.x1 && y1 <= b.y1) return false;
+  S.box = b ? { x0: Math.min(b.x0, x0), y0: Math.min(b.y0, y0), x1: Math.max(b.x1, x1), y1: Math.max(b.y1, y1) } : { x0, y0, x1, y1 };
+  return true;
+}
+function updateRegion() { // 計算が必要な範囲 = 街に何かがある範囲 + 発電所の届く距離
+  if (S.box === undefined) { // 古い保存データ
+    S.box = null;
+    for (let ck = 0; ck < S.loaded.length; ck++) if (S.loaded[ck] === 2) { const c = chunkClip(ck); expandBox(c.x0, c.y0, c.x1, c.y1); }
   }
-  D.reg = x1 < 0 ? null : { x0, y0, x1, y1 };
+  const b = S.box, M = POWER_R + 5;
+  D.reg = b ? { x0: Math.max(0, b.x0 - M), y0: Math.max(0, b.y0 - M), x1: Math.min(S.W, b.x1 + M), y1: Math.min(S.H, b.y1 + M) } : null;
 }
 function visibleCells() {
   const sz = map.getSize();
@@ -333,9 +387,10 @@ async function pump() {
   try {
     const data = await overpass(chunkQuery(ck), got => { if (S === st) $('#status').textContent = `実在の建物を読み込み中… ${fmt(got / 1024)} KB`; });
     if (S !== st) return;
-    importChunk(data, chunkClip(ck));
-    st.loaded[ck] = 2; dirtyChunks.add(ck);
-    updateRegion(); recompute(); count(); saveSoon();
+    const c = chunkClip(ck);
+    importChunk(data, c);
+    st.loaded[ck] = 2; invalidate(ck, true);
+    expandBox(c.x0, c.y0, c.x1, c.y1); updateRegion(); recompute(); count(); saveSoon();
   } catch (e) {
     if (S !== st) return;
     st.loaded[ck] = 0; failedUntil = Date.now() + 20000;
@@ -430,8 +485,8 @@ function tick() {
     const lv = S.level[i], ok = D.acc[i] <= 3 && D.pw[i];
     const dm = t === RES ? d.r : t === COM ? d.c : d.i;
     const v = D.val[i], max = t === IND ? 3 : v >= 70 ? 3 : v >= 45 ? 2 : 1;
-    if (ok && dm > 0 && lv < max) { if (Math.random() < .03 + .1 * dm) { S.level[i] = lv + 1; dirtyChunks.add(ckOf(i)); } }
-    else if (lv > 0 && (!ok || dm < -.3 || lv > max) && Math.random() < .05) { S.level[i] = lv - 1; dirtyChunks.add(ckOf(i)); }
+    if (ok && dm > 0 && lv < max) { if (Math.random() < .03 + .1 * dm) { S.level[i] = lv + 1; invalidate(ckOf(i)); } }
+    else if (lv > 0 && (!ok || dm < -.3 || lv > max) && Math.random() < .05) { S.level[i] = lv - 1; invalidate(ckOf(i)); }
   });
   S.month++;
   recompute(); count();
@@ -466,7 +521,7 @@ function building(px, py, cw, ch, col, lv) {
 }
 function drawCell(i, px, py, cw, ch) {
   const t = S.type[i], lv = S.level[i];
-  if (S.water[i] && t === E) { ctx.fillStyle = 'rgba(60,150,220,.18)'; ctx.fillRect(px, py, cw, ch); return; }
+  if (S.water[i] && t === E) { if (!S.terrain) { ctx.fillStyle = 'rgba(60,150,220,.18)'; ctx.fillRect(px, py, cw, ch); } return; }
   switch (t) {
     case ROAD:
       ctx.fillStyle = '#555b68'; ctx.fillRect(px - .3, py - .3, cw + .6, ch + .6); break;
@@ -502,7 +557,7 @@ function drawCell(i, px, py, cw, ch) {
 }
 function cellRGBA(i) { // 縮小表示用の1マス1ピクセルの色
   const t = S.type[i], lv = S.level[i];
-  if (t === E) return S.water[i] ? [60, 150, 220, 50] : null;
+  if (t === E) return S.water[i] && !S.terrain ? [60, 150, 220, 50] : null;
   if (t === ROAD) return [85, 91, 104, 255];
   if (t === PARK) return [165, 220, 121, 255];
   if (t === POWER) return [106, 70, 209, 255];
@@ -510,18 +565,19 @@ function cellRGBA(i) { // 縮小表示用の1マス1ピクセルの色
   const c = ZONE_RGB[t];
   return [c[0], c[1], c[2], lv === 0 ? 90 : S.real[i] ? 200 : 255];
 }
-function chunkImage(ck) {
-  let c = chunkImg.get(ck);
-  if (c && !dirtyChunks.has(ck)) return c;
+const baseRGBA = i => S.water[i] ? WATER[S.era] : S.ward[i] ? LAND[S.era] : null; // 地形モードの陸と水
+function chunkImage(ck, cache = chunkImg, color = cellRGBA) {
+  let c = cache.get(ck);
+  if (c) return c;
   const cl = chunkClip(ck), w = cl.x1 - cl.x0, h = cl.y1 - cl.y0;
-  if (!c) { c = document.createElement('canvas'); c.width = w; c.height = h; chunkImg.set(ck, c); }
+  c = document.createElement('canvas'); c.width = w; c.height = h;
   const g = c.getContext('2d'), im = g.createImageData(w, h), d = im.data;
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    const col = cellRGBA((cl.y0 + y) * S.W + cl.x0 + x);
+    const col = color((cl.y0 + y) * S.W + cl.x0 + x);
     if (col) d.set(col, (y * w + x) * 4);
   }
   g.putImageData(im, 0, 0);
-  dirtyChunks.delete(ck);
+  cache.set(ck, c);
   return c;
 }
 function draw() {
@@ -542,6 +598,14 @@ function draw() {
   lastCw = cw;
   if (S.mode === 'free') { ctx.fillStyle = 'rgba(255,255,255,.18)'; ctx.fillRect(px(0), py(0), S.W * cw, S.H * ch); }
   const cx0 = Math.floor(x0 / CK), cx1 = Math.ceil(x1 / CK), cy0 = Math.floor(y0 / CK), cy1 = Math.ceil(y1 / CK);
+  if (S.terrain) { // 地形モード: 陸と水を自前で塗る
+    ctx.imageSmoothingEnabled = cw < 1;
+    for (let cy = cy0; cy < cy1; cy++) for (let cx = cx0; cx < cx1; cx++) {
+      const img = chunkImage(cy * S.CW + cx, baseImg, baseRGBA);
+      ctx.drawImage(img, px(cx * CK), py(cy * CK), img.width * cw + .6, img.height * ch + .6);
+    }
+    ctx.imageSmoothingEnabled = true;
+  }
   if (cw < 3) { // 縮小表示: 区画ごとの小さな画像を並べる
     for (let cy = cy0; cy < cy1; cy++) for (let cx = cx0; cx < cx1; cx++) {
       const ck = cy * S.CW + cx;
@@ -552,7 +616,7 @@ function draw() {
   } else {
     for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
       const i = y * S.W + x;
-      if (S.type[i] !== E || S.water[i]) drawCell(i, px(x), py(y), cw, ch);
+      if (S.type[i] !== E || (S.water[i] && !S.terrain)) drawCell(i, px(x), py(y), cw, ch);
     }
     if (cw >= 9) {
       ctx.strokeStyle = 'rgba(29,36,51,.08)'; ctx.lineWidth = 1; ctx.beginPath();
@@ -631,22 +695,23 @@ function apply(t, cells) {
   // 「元に戻す」用に、変えるマスだけ前の状態を覚えておく
   undoStack.push({ cost: S.sandbox ? 0 : cost, cells: ok.map(i => [i, S.type[i], S.level[i], S.water[i], S.real[i]]) });
   if (undoStack.length > 30) undoStack.shift();
-  let grew = false;
+  let x0 = S.W, y0 = S.H, x1 = 0, y1 = 0;
   for (const i of ok) {
     S.type[i] = t.type; S.level[i] = 0; S.real[i] = 0;
     if (t.type !== E && t.type !== ROAD) S.water[i] = 0; // 道路は橋、それ以外は埋め立て
-    const ck = ckOf(i);
-    dirtyChunks.add(ck);
-    if (S.loaded[ck] !== 2) { S.loaded[ck] = 2; grew = true; } // 海だけの区画に初めて建てたとき
+    const ck = ckOf(i), x = i % S.W, y = (i / S.W) | 0;
+    invalidate(ck, true);
+    if (S.loaded[ck] !== 2) S.loaded[ck] = 2; // 海だけの区画に初めて建てたとき
+    x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x + 1); y1 = Math.max(y1, y + 1);
   }
   if (!S.sandbox) S.money -= cost;
-  if (grew) updateRegion();
+  if (expandBox(x0, y0, x1, y1)) updateRegion();
   recompute(); count(); requestDraw(); hud();
 }
 function undo() {
   const u = undoStack.pop();
   if (!u) return;
-  for (const [i, t, l, w, r] of u.cells) { S.type[i] = t; S.level[i] = l; S.water[i] = w; S.real[i] = r; dirtyChunks.add(ckOf(i)); }
+  for (const [i, t, l, w, r] of u.cells) { S.type[i] = t; S.level[i] = l; S.water[i] = w; S.real[i] = r; invalidate(ckOf(i), true); }
   S.money += u.cost;
   recompute(); count(); requestDraw(); hud();
 }
@@ -816,13 +881,13 @@ function hud() {
   m.classList.toggle('neg', !S.sandbox && S.money < 0);
   $('#pop').textContent = fmt(D.pop);
   $('#jobs').textContent = fmt(D.cj + D.ij);
-  $('#date').textContent = `${2027 + Math.floor(S.month / 12)}年${S.month % 12 + 1}月`;
+  $('#date').textContent = `${(S.year0 || 2027) + Math.floor(S.month / 12)}年${S.month % 12 + 1}月`;
   $('#cityname').textContent = S.name;
   setBar($('#dr'), D.dem.r); setBar($('#dc'), D.dem.c); setBar($('#di'), D.dem.i);
   $('#undo').disabled = !undoStack.length;
   $('#inc').textContent = fmt(D.inc); $('#exp').textContent = fmt(D.exp);
   let st = '';
-  if (S.mode === 'tokyo' && playing) {
+  if (S.mode === 'tokyo' && playing && !S.terrain) {
     if (loadingChunk >= 0) st = `実在の建物を読み込み中（あと${queue.length + 1}区画）`;
     else if (map.getZoom() < LOAD_ZOOM) st = '拡大すると、その場所の実在の建物を読み込みます';
   }
@@ -852,6 +917,11 @@ $('#budgetBtn').onclick = () => {
   $('#sandbox').checked = S.sandbox; count(); hud(); openModal('#budget');
 };
 $('#helpBtn').onclick = () => openModal('#help');
+$('#mapBtn').onclick = () => {
+  const on = tiles.options.opacity === 0;
+  tiles.setOpacity(on ? .45 : 0);
+  $('#mapBtn').textContent = on ? '今の地図を消す' : '今の地図を重ねる';
+};
 $('#undo').onclick = undo;
 $('#saveBtn').onclick = () => save(false);
 $('#newBtn').onclick = async () => {
@@ -903,6 +973,7 @@ async function readSave() {
     Object.assign(st, { name: o.name, money: o.money, month: o.month, taxR: o.taxR, taxC: o.taxC, taxI: o.taxI, sandbox: o.sandbox,
       type: unb64(o.type), level: unb64(o.level), water: unb64(o.water), real: unb64(o.real) });
     st.ward.fill(1); st.chunkWard[0] = 1; st.loaded[0] = 2; st.wards = [{ name: o.name, rings: [] }];
+    st.box = { x0: 0, y0: 0, x1: CK, y1: CK };
     return st;
   } catch (e) { return null; }
 }
@@ -912,6 +983,7 @@ let areaRect = null;
 async function showStart() {
   playing = false; drag = null; queue = [];
   removeWardLayer();
+  tiles.setOpacity(1);
   ['#hud', '#tools', '#info'].forEach(s => { $(s).hidden = true; });
   $('#start').hidden = false; $('#cross').hidden = false;
   map.dragging.enable(); box.style.cursor = '';
@@ -929,6 +1001,9 @@ function enterGame() {
   $('#hud').hidden = false; $('#tools').hidden = false;
   playing = true; undoStack = []; warned = false;
   if (S.mode === 'tokyo') addWardLayer();
+  tiles.setOpacity(S.terrain ? 0 : 1);
+  $('#mapBtn').hidden = !S.terrain;
+  $('#mapBtn').textContent = '今の地図を重ねる';
   map.fitBounds(L.latLngBounds(toLL(0, S.H), toLL(S.W, 0)), { padding: [40, 40] });
   updateRegion(); recompute(); count(); hud(); setTool('pan'); setSpeed(1); requestDraw(); updateQueue();
 }
@@ -945,6 +1020,8 @@ async function startFree() {
   S.wards = [{ name: S.name, rings: [] }];
   S.ward.fill(1); S.chunkWard[0] = 1;
   S.sandbox = isSandbox(); S.opt = options();
+  S.terrain = !S.opt.roads && !S.opt.bld;
+  expandBox(0, 0, CK, CK);
   initDerived();
   if (S.opt.roads || S.opt.bld) {
     $('#loadmsg').textContent = '実在の地図データを読み込み中…';
@@ -962,10 +1039,13 @@ async function startFree() {
 }
 async function startTokyo() {
   if (!await okToOverwrite()) return;
-  $('#loadmsg').textContent = '東京23区の境界と海岸線を読み込み中…（数十秒かかることがあります）';
+  const era = document.querySelector('input[name=era]:checked').value;
+  const terrain = era === 'edo' || document.querySelector('input[name=load]:checked').value === 'terrain';
+  const what = terrain ? '東京23区の地形' : '東京23区の境界と海岸線';
+  $('#loadmsg').textContent = `${what}を読み込み中…（数十秒かかることがあります）`;
   openModal('#loading');
   try {
-    await loadTokyo(got => { $('#loadmsg').textContent = `東京23区の境界と海岸線を受信中… ${fmt(got / 1024)} KB`; });
+    await loadTokyo(got => { $('#loadmsg').textContent = `${what}を受信中… ${fmt(got / 1024)} KB`; }, era, terrain);
   } catch (e) {
     console.warn(e);
     $('#loading').hidden = true;
@@ -973,12 +1053,15 @@ async function startTokyo() {
     toast('東京23区のデータを読み込めませんでした。時間をおいてもう一度試してください');
     return;
   }
-  S.sandbox = isSandbox(); S.opt = options(); S.money = 100000;
+  S.sandbox = isSandbox(); S.money = 100000;
+  S.opt = terrain ? { roads: false, bld: false } : { roads: true, bld: true };
   initDerived();
   $('#loading').hidden = true;
   enterGame();
   save(true);
-  setTimeout(() => toast('作り替えたい場所を拡大すると、そこの実在の建物と道路を読み込みます'), 400);
+  setTimeout(() => toast(terrain
+    ? (era === 'edo' ? '江戸の地形です。運河と海に囲まれた土地に、一から街をつくろう' : '建物のない東京です。道路を引いて、一から街をつくろう')
+    : '作り替えたい場所を拡大すると、そこの実在の建物と道路を読み込みます'), 400);
 }
 async function continueCity() {
   const o = await readSave();
@@ -989,6 +1072,11 @@ async function continueCity() {
 }
 $('#go').onclick = startFree;
 $('#goTokyo').onclick = startTokyo;
+document.querySelectorAll('input[name=era]').forEach(r => r.addEventListener('change', () => { // 江戸時代は地形だけ
+  const edo = $('input[name=era][value=edo]').checked;
+  $('input[name=load][value=real]').disabled = edo;
+  if (edo) $('input[name=load][value=terrain]').checked = true;
+}));
 $('#cont').onclick = continueCity;
 $('#presets').innerHTML = PRESETS.map((p, k) => `<button type="button" data-k="${k}">${p[0]}</button>`).join('');
 $('#presets').addEventListener('click', e => {
@@ -1019,7 +1107,7 @@ let last = performance.now(), elapsed = 0;
 function loop(now) {
   const dt = Math.min(1000, now - last);
   last = now;
-  if (playing && speed > 0 && D.reg) {
+  if (playing && speed > 0) {
     elapsed += dt;
     if (elapsed >= SPEED_MS[speed]) { elapsed = 0; tick(); }
   }

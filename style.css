@@ -37,7 +37,12 @@ button.primary:hover { background: #ec4527; }
 .mode-card { background: #1d2433; color: #fff; border-radius: 12px; padding: 14px; margin-bottom: 16px; }
 .mode-card b { font-size: 20px; }
 .mode-card p { margin: 4px 0 10px; color: #c9cfdb; font-size: 14px; }
-.mode-card button { width: 100%; min-height: 46px; }
+.mode-card button { width: 100%; min-height: 46px; margin-top: 12px; }
+.mode-card fieldset { margin-top: 8px; }
+.mode-card legend { color: #fff; font-size: 14px; }
+.mode-card label { font-size: 14px; }
+.mode-card input:disabled + * , .mode-card label:has(input:disabled) { opacity: .5; }
+.hint { color: var(--muted); font-size: 13px; }
 #start h2.sub { font-size: 16px; margin: 0; }
 #status { color: var(--accent); font-weight: 800; font-size: 13px; }
 .ward-label span {
