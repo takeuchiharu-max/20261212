@@ -131,8 +131,7 @@ const TOKYO_SEA = [35.54, 139.88];        // 東京湾の中の1点（海の塗�
 const TOKYO_BBOX = '35.48,139.55,35.84,139.94';
 // 23区の境界・海岸線・川や池をまとめて取ってくる問い合わせ
 const tokyoQuery = () => `[out:json][timeout:600][maxsize:1073741824];
-area["name"="東京都"]["admin_level"="4"]->.t;
-relation(area.t)["boundary"="administrative"]["admin_level"="7"]["name"~"区$"];out geom;
+relation["boundary"="administrative"]["admin_level"="7"]["name"~"区$"](${TOKYO_BBOX});out geom;
 way["natural"="coastline"](${TOKYO_BBOX});out geom;
 (way["natural"="water"](${TOKYO_BBOX});way["waterway"="riverbank"](${TOKYO_BBOX});relation["natural"="water"](${TOKYO_BBOX});
 way["waterway"~"^(river|canal)$"](${TOKYO_BBOX}););out geom;`;
@@ -148,7 +147,8 @@ function buildTokyo(elements, exclude) {
     else if (el.type === 'relation' && el.members) {
       const outs = el.members.filter(m => m.role === 'outer' && m.geometry).map(m => m.geometry.map(p => [p.lat, p.lon]));
       const rings = joinRings(outs).filter(r => r.length > 3).map(r => simplify(r, 15));
-      if (rings.length) wards.push({ name: tg.name || '', rings });
+      // 東京23区は admin_level 7。政令指定都市の区（川崎区など）は 8 なので入らない
+      if (rings.length && tg.admin_level === '7') wards.push({ name: tg.name || '', rings });
     }
   }
   if (wards.length < 20) throw new Error('23区の境界が見つかりませんでした（' + wards.length + '区）');

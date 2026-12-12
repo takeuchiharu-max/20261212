@@ -22,6 +22,8 @@ jobs:
             echo "失敗したので1分後にもう一度試します"; sleep 60
           done
           ls -l raw.json
+          head -c 600 raw.json; echo
+          grep -o '"remark"[^}]*' raw.json | head -3 || true
       - name: 地形データを作る
         env:
           NODE_OPTIONS: --max-old-space-size=8192
