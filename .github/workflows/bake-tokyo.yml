@@ -17,13 +17,18 @@ jobs:
       - name: 地図データを取ってくる（OpenStreetMap / Overpass API）
         run: |
           node -e "process.stdout.write(require('./raster.js').tokyoQuery())" > query.txt
-          for i in 1 2 3; do
-            if curl -sS --fail -m 900 --data-urlencode data@query.txt -o raw.json https://overpass-api.de/api/interpreter; then break; fi
-            echo "失敗したので1分後にもう一度試します"; sleep 60
+          ok=""
+          for url in https://overpass.kumi.systems/api/interpreter https://overpass.private.coffee/api/interpreter https://overpass-api.de/api/interpreter; do
+            for i in 1 2; do
+              echo "取得: $url（$i 回目）"
+              if curl -sS --fail -m 900 --data-urlencode data@query.txt -o raw.json "$url" && grep -q '"elements"' raw.json && ! grep -q 'runtime error' raw.json; then ok=1; break 2; fi
+              head -c 300 raw.json 2>/dev/null; echo; sleep 30
+            done
           done
           ls -l raw.json
           head -c 600 raw.json; echo
           grep -o '"remark"[^}]*' raw.json | head -3 || true
+          test -n "$ok"
       - name: 地形データを作る
         env:
           NODE_OPTIONS: --max-old-space-size=8192
