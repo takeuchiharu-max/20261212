@@ -129,12 +129,20 @@ function floodSea(G, lines, seed) {
 // ===== 東京23区の地形 =====
 const TOKYO_SEA = [35.54, 139.88];        // 東京湾の中の1点（海の塗りつぶしの起点）
 const TOKYO_BBOX = '35.48,139.55,35.84,139.94';
-// 23区の境界・海岸線・川や池をまとめて取ってくる問い合わせ
-const tokyoQuery = () => `[out:json][timeout:600][maxsize:1073741824];
-relation["boundary"="administrative"]["admin_level"="7"]["name"~"区$"](${TOKYO_BBOX});out geom;
-way["natural"="coastline"](${TOKYO_BBOX});out geom;
-(way["natural"="water"](${TOKYO_BBOX});way["waterway"="riverbank"](${TOKYO_BBOX});relation["natural"="water"](${TOKYO_BBOX});
-way["waterway"~"^(river|canal)$"](${TOKYO_BBOX}););out geom;`;
+// 23区の境界・海岸線・川や池を取ってくる問い合わせ。大きすぎないよう、川や池は範囲を4つに分ける
+function tokyoQueries() {
+  const head = '[out:json][timeout:300];';
+  const [s, w, n, e] = TOKYO_BBOX.split(',').map(Number), ms = (s + n) / 2, mw = (w + e) / 2;
+  const parts = [[s, w, ms, mw], [s, mw, ms, e], [ms, w, n, mw], [ms, mw, n, e]].map(b => b.join(','));
+  return [
+    head + `relation["boundary"="administrative"]["admin_level"="7"]["name"~"区$"](${TOKYO_BBOX});out geom;
+way["natural"="coastline"](${TOKYO_BBOX});out geom;`,
+    ...parts.map(B => head + `(way["natural"="water"](${B});way["waterway"="riverbank"](${B});relation["natural"="water"](${B});
+way["waterway"~"^(river|canal)$"](${B}););out geom;`),
+  ];
+}
+// ゲームの中で一度に取るとき用（遅い）
+const tokyoQuery = () => tokyoQueries().map((q, i) => i ? q.replace('[out:json][timeout:300];', '\n') : q).join('');
 
 // 1マス1バイトにまとめる: 下5ビット = 区の番号(1〜23), 32 = 今の海, 64 = 川・池, 128 = 江戸時代にはなかった川
 const SEA = 32, INLAND = 64, NEW_WATER = 128;
@@ -210,7 +218,7 @@ function decodeRuns(runs, n) {
 }
 
 const Raster = { CELL, mLngAt, makeOrigin, toGrid, scanFill, strokeLine, strokeWide, joinRings, simplify,
-  isWaterArea, isWaterLine, importWater, floodSea, TOKYO_SEA, TOKYO_BBOX, tokyoQuery, buildTokyo, eraWater,
+  isWaterArea, isWaterLine, importWater, floodSea, TOKYO_SEA, TOKYO_BBOX, tokyoQuery, tokyoQueries, buildTokyo, eraWater,
   SEA, INLAND, NEW_WATER, encodeRuns, decodeRuns };
 if (typeof module !== 'undefined' && module.exports) module.exports = Raster;
 else root.Raster = Raster;

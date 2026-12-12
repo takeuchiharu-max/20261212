@@ -1,8 +1,8 @@
 // 東京23区の地形データ（data/tokyo-terrain.json）を作るスクリプト
 // 使い方:
-//   node scripts/bake-tokyo.js 取ってきたデータ.json
-// 取ってきたデータ.json は、raster.js の tokyoQuery() の問い合わせを
-// https://overpass-api.de/api/interpreter に送った結果です。
+//   node scripts/bake-tokyo.js 取ってきたデータ1.json 取ってきたデータ2.json …
+// 取ってきたデータは、raster.js の tokyoQueries() の問い合わせを Overpass API に送った結果です
+// （.github/workflows/bake-tokyo.yml が自動でやります）。
 // edo.js の exclude（江戸時代になかった川）を変えたときは、作り直してください。
 'use strict';
 globalThis.window = globalThis;
@@ -11,10 +11,17 @@ const R = require('../raster.js');
 const fs = require('fs');
 const path = require('path');
 
-const input = process.argv[2];
-if (!input) { console.error('使い方: node scripts/bake-tokyo.js 取ってきたデータ.json'); process.exit(1); }
-const raw = JSON.parse(fs.readFileSync(input, 'utf8'));
-const T = R.buildTokyo(raw.elements || [], window.EDO.exclude);
+const inputs = process.argv.slice(2);
+if (!inputs.length) { console.error('使い方: node scripts/bake-tokyo.js 取ってきたデータ.json …'); process.exit(1); }
+const seen = new Set(), elements = [];
+for (const f of inputs) { // 分けて取ったデータをまとめる（重なりは1つにする）
+  for (const el of JSON.parse(fs.readFileSync(f, 'utf8')).elements || []) {
+    const key = el.type + el.id;
+    if (el.id !== undefined && seen.has(key)) continue;
+    seen.add(key); elements.push(el);
+  }
+}
+const T = R.buildTokyo(elements, window.EDO.exclude);
 const round = v => Math.round(v * 1e5) / 1e5;
 const runs = R.encodeRuns(T.cells);
 const out = {

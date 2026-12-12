@@ -16,23 +16,27 @@ jobs:
           node-version: 20
       - name: 地図データを取ってくる（OpenStreetMap / Overpass API）
         run: |
-          node -e "process.stdout.write(require('./raster.js').tokyoQuery())" > query.txt
-          ok=""
-          for url in https://overpass.kumi.systems/api/interpreter https://overpass.private.coffee/api/interpreter https://overpass-api.de/api/interpreter; do
-            for i in 1 2; do
-              echo "取得: $url（$i 回目）"
-              if curl -sS --fail -m 900 --data-urlencode data@query.txt -o raw.json "$url" && grep -q '"elements"' raw.json && ! grep -q 'runtime error' raw.json; then ok=1; break 2; fi
-              head -c 300 raw.json 2>/dev/null; echo; sleep 30
+          node -e "require('./raster.js').tokyoQueries().forEach((q, i) => require('fs').writeFileSync('query' + i + '.txt', q))"
+          for q in query*.txt; do
+            out="raw-${q%.txt}.json"; ok=""
+            for url in https://overpass.kumi.systems/api/interpreter https://overpass.private.coffee/api/interpreter https://overpass-api.de/api/interpreter; do
+              for i in 1 2; do
+                echo "取得: $q ← $url（$i 回目）"
+                curl -sS -m 400 --data-urlencode data@$q -o "$out" "$url" || true
+                if grep -q '"elements"' "$out" && ! grep -q '"remark"' "$out"; then ok=1; break 2; fi
+                head -c 400 "$out" | tr '\n' ' ' | sed 's/<[^>]*>/ /g'; echo
+                grep -o '"remark"[^}]*' "$out" | head -2 || true
+                sleep 20
+              done
             done
+            test -n "$ok"
+            ls -l "$out"
+            sleep 5
           done
-          ls -l raw.json
-          head -c 600 raw.json; echo
-          grep -o '"remark"[^}]*' raw.json | head -3 || true
-          test -n "$ok"
       - name: 地形データを作る
         env:
           NODE_OPTIONS: --max-old-space-size=8192
-        run: node scripts/bake-tokyo.js raw.json
+        run: node scripts/bake-tokyo.js raw-query*.json
       - name: リポジトリに保存する
         run: |
           git config user.name "github-actions[bot]"
