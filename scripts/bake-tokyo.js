@@ -1,8 +1,9 @@
 // 東京23区の地形データ（data/tokyo-terrain.json）を作るスクリプト
 // 使い方:
 //   node scripts/bake-tokyo.js 取ってきたデータ1.json 取ってきたデータ2.json …
-// 取ってきたデータは、raster.js の tokyoQueries() の問い合わせを Overpass API に送った結果です
-// （.github/workflows/bake-tokyo.yml が自動でやります）。
+// 取ってきたデータは、次のどちらかです（.github/workflows/bake-tokyo.yml が自動でやります）
+//  - OpenStreetMap のデータを osmium export で書き出した .geojsonseq
+//  - raster.js の tokyoQueries() の問い合わせを Overpass API に送った結果の .json
 // edo.js の exclude（江戸時代になかった川）を変えたときは、作り直してください。
 'use strict';
 globalThis.window = globalThis;
@@ -14,8 +15,30 @@ const path = require('path');
 const inputs = process.argv.slice(2);
 if (!inputs.length) { console.error('使い方: node scripts/bake-tokyo.js 取ってきたデータ.json …'); process.exit(1); }
 const seen = new Set(), elements = [];
+// osmium export の GeoJSON（1行1図形）を、Overpass と同じ形に直す
+function fromGeoJSONSeq(text) {
+  const out = [], ll = c => ({ lat: c[1], lon: c[0] });
+  for (const line of text.split('\n')) {
+    const t = line.replace(/^\x1e/, '').trim();
+    if (!t) continue;
+    const f = JSON.parse(t), g = f.geometry, tags = f.properties || {};
+    if (!g) continue;
+    if (g.type === 'LineString') out.push({ type: 'way', tags, geometry: g.coordinates.map(ll) });
+    else if (g.type === 'Polygon' || g.type === 'MultiPolygon') {
+      const polys = g.type === 'Polygon' ? [g.coordinates] : g.coordinates;
+      if (tags.natural === 'coastline') { // 島の海岸線は線として使う
+        for (const p of polys) out.push({ type: 'way', tags, geometry: p[0].map(ll) });
+      } else {
+        out.push({ type: 'relation', tags, members: polys.map(p => ({ role: 'outer', geometry: p[0].map(ll) })) });
+      }
+    }
+  }
+  return out;
+}
+const read = f => f.endsWith('.geojsonseq') ? fromGeoJSONSeq(fs.readFileSync(f, 'utf8'))
+  : JSON.parse(fs.readFileSync(f, 'utf8')).elements || [];
 for (const f of inputs) { // 分けて取ったデータをまとめる（重なりは1つにする）
-  for (const el of JSON.parse(fs.readFileSync(f, 'utf8')).elements || []) {
+  for (const el of read(f)) {
     const key = el.type + el.id;
     if (el.id !== undefined && seen.has(key)) continue;
     seen.add(key); elements.push(el);

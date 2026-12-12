@@ -14,29 +14,20 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-      - name: 地図データを取ってくる（OpenStreetMap / Overpass API）
+      - name: 道具を入れる（osmium）
+        run: sudo apt-get update -q && sudo apt-get install -y -q osmium-tool
+      - name: 関東地方の OpenStreetMap データをダウンロードする（Geofabrik）
+        run: curl -sS -L --fail --retry 3 -o kanto.osm.pbf https://download.geofabrik.de/asia/japan/kanto-latest.osm.pbf && ls -l kanto.osm.pbf
+      - name: 23区のまわりの、境界・海岸線・川・池だけを取り出す
         run: |
-          node -e "require('./raster.js').tokyoQueries().forEach((q, i) => require('fs').writeFileSync('query' + i + '.txt', q))"
-          for q in query*.txt; do
-            out="raw-${q%.txt}.json"; ok=""
-            for url in https://overpass.kumi.systems/api/interpreter https://overpass.private.coffee/api/interpreter https://overpass-api.de/api/interpreter; do
-              for i in 1 2; do
-                echo "取得: $q ← $url（$i 回目）"
-                curl -sS -m 400 --data-urlencode data@$q -o "$out" "$url" || true
-                if grep -q '"elements"' "$out" && ! grep -q '"remark"' "$out"; then ok=1; break 2; fi
-                sed 's/<[^>]*>//g' "$out" | grep -v '^\s*$' | grep -i -m5 'error\|rate\|timeout\|banned\|remark' || head -c 300 "$out"; echo
-                grep -o '"remark"[^}]*' "$out" | head -2 || true
-                sleep 20
-              done
-            done
-            test -n "$ok"
-            ls -l "$out"
-            sleep 5
-          done
+          osmium extract -b 139.54,35.48,139.95,35.85 -s smart -S types=multipolygon,boundary kanto.osm.pbf -o tokyo.osm.pbf
+          osmium tags-filter tokyo.osm.pbf r/boundary=administrative w/natural=coastline nwr/natural=water nwr/waterway=riverbank,river,canal -o terrain.osm.pbf
+          osmium export terrain.osm.pbf -f geojsonseq -o terrain.geojsonseq
+          ls -l tokyo.osm.pbf terrain.osm.pbf terrain.geojsonseq
       - name: 地形データを作る
         env:
           NODE_OPTIONS: --max-old-space-size=8192
-        run: node scripts/bake-tokyo.js raw-query*.json
+        run: node scripts/bake-tokyo.js terrain.geojsonseq
       - name: リポジトリに保存する
         run: |
           git config user.name "github-actions[bot]"
