@@ -155,11 +155,11 @@ function buildTokyo(elements, exclude) {
     else if (el.type === 'relation' && el.members) {
       const outs = el.members.filter(m => m.role === 'outer' && m.geometry).map(m => m.geometry.map(p => [p.lat, p.lon]));
       const rings = joinRings(outs).filter(r => r.length > 3).map(r => simplify(r, 15));
-      // 東京23区は admin_level 7。政令指定都市の区（川崎区など）は 8 なので入らない
-      if (rings.length && tg.admin_level === '7') wards.push({ name: tg.name || '', rings });
+      // 東京23区は admin_level 7 で名前が「区」で終わるもの（市も 7、政令指定都市の区は 8）
+      if (rings.length && String(tg.admin_level) === '7' && /区$/.test(tg.name || '')) wards.push({ name: tg.name, rings });
     }
   }
-  if (wards.length < 20) throw new Error('23区の境界が見つかりませんでした（' + wards.length + '区）');
+  if (wards.length !== 23) throw new Error('23区の境界が正しく見つかりませんでした（' + wards.length + '区: ' + wards.map(w => w.name).join(' ') + '）');
   wards.sort((a, b) => a.name.localeCompare(b.name, 'ja'));
   let s = 90, n = -90, w = 180, e = -180;
   for (const wd of wards) for (const r of wd.rings) for (const [la, lo] of r) {
