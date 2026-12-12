@@ -31,8 +31,6 @@ const PRESETS = [
 ];
 const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
 const HIGHWAY = '^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street)(_link)?$';
-const TOKYO_SEA = [35.54, 139.88];        // 東京湾の中の1点（海の塗りつぶしの起点）
-const TOKYO_BBOX = '35.48,139.55,35.84,139.94';
 const LANDUSE = { residential: RES, commercial: COM, retail: COM, industrial: IND };
 const RES_B = /^(house|detached|residential|apartments|terrace|dormitory|semidetached_house|bungalow)$/;
 const COM_B = /^(commercial|retail|office|hotel|supermarket|kiosk|shop)$/;
@@ -121,92 +119,12 @@ async function overpass(q, progress) {
   throw lastErr || new Error('地図データを取得できませんでした');
 }
 
-// 多角形を塗る（横に1行ずつ走査する方式。穴あき・飛び地にも対応）
-function scanFill(rings, clip, f) {
-  let minY = Infinity, maxY = -Infinity;
-  for (const r of rings) for (const p of r) { if (p[1] < minY) minY = p[1]; if (p[1] > maxY) maxY = p[1]; }
-  const y0 = Math.max(clip.y0, Math.ceil(minY - .5)), y1 = Math.min(clip.y1 - 1, Math.ceil(maxY - .5) - 1);
-  if (y0 > y1) return false;
-  const rows = Array.from({ length: y1 - y0 + 1 }, () => []);
-  for (const r of rings) {
-    for (let k = 0; k < r.length; k++) {
-      const [xa, ya] = r[k], [xb, yb] = r[(k + 1) % r.length];
-      if (ya === yb) continue;
-      const lo = Math.min(ya, yb), hi = Math.max(ya, yb);
-      const c0 = Math.max(y0, Math.ceil(lo - .5)), c1 = Math.min(y1, Math.ceil(hi - .5) - 1);
-      for (let cy = c0; cy <= c1; cy++) rows[cy - y0].push(xa + (cy + .5 - ya) * (xb - xa) / (yb - ya));
-    }
-  }
-  let hit = false;
-  for (let r = 0; r < rows.length; r++) {
-    const xs = rows[r].sort((p, q) => p - q), base = (y0 + r) * S.W;
-    for (let k = 0; k + 1 < xs.length; k += 2) {
-      const a = Math.max(clip.x0, Math.ceil(xs[k] - .5)), b = Math.min(clip.x1 - 1, Math.ceil(xs[k + 1] - .5) - 1);
-      for (let x = a; x <= b; x++) { f(base + x); hit = true; }
-    }
-  }
-  return hit;
-}
-function strokeLine(g, clip, f) {
-  for (let k = 1; k < g.length; k++) {
-    const [ax, ay] = g[k - 1], [bx, by] = g[k];
-    if (Math.max(ax, bx) < clip.x0 - 1 || Math.min(ax, bx) > clip.x1 + 1 || Math.max(ay, by) < clip.y0 - 1 || Math.min(ay, by) > clip.y1 + 1) continue;
-    const steps = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) / .25));
-    for (let s = 0; s <= steps; s++) {
-      const x = Math.floor(ax + (bx - ax) * s / steps), y = Math.floor(ay + (by - ay) * s / steps);
-      if (x >= clip.x0 && y >= clip.y0 && x < clip.x1 && y < clip.y1) f(y * S.W + x);
-    }
-  }
-}
-function strokeWide(g, w, clip, f) { // 幅のある線（運河・川）
-  if (w <= 1) { strokeLine(g, clip, f); return; }
-  const r = w / 2, R = Math.ceil(r);
-  for (let k = 1; k < g.length; k++) {
-    const [ax, ay] = g[k - 1], [bx, by] = g[k];
-    const steps = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) / .25));
-    for (let s = 0; s <= steps; s++) {
-      const px = ax + (bx - ax) * s / steps, py = ay + (by - ay) * s / steps;
-      for (let y = Math.floor(py) - R; y <= Math.floor(py) + R; y++) for (let x = Math.floor(px) - R; x <= Math.floor(px) + R; x++) {
-        if (x < clip.x0 || y < clip.y0 || x >= clip.x1 || y >= clip.y1) continue;
-        if ((x + .5 - px) ** 2 + (y + .5 - py) ** 2 <= r * r) f(y * S.W + x);
-      }
-    }
-  }
-}
-const isWaterArea = t => t.natural === 'water' || t.waterway === 'riverbank' || t.landuse === 'reservoir';
-const isWaterLine = t => (t.waterway === 'river' || t.waterway === 'canal') && !t.tunnel;
-// 川・池・運河を水面にする。exclude に名前が合うものは使わない
-function importWater(els, clip, exclude) {
-  const conv = geom => geom.map(p => toGrid(p.lat, p.lon)), set = i => { S.water[i] = 1; };
-  for (const el of els) {
-    const t = el.tags || {};
-    if (exclude && exclude.test(t.name || '')) continue;
-    if (el.type === 'way' && el.geometry) {
-      if (isWaterArea(t)) scanFill([conv(el.geometry)], clip, set);
-      else if (isWaterLine(t)) strokeWide(conv(el.geometry), t.waterway === 'canal' ? 2 : 1.2, clip, set);
-    } else if (el.type === 'relation' && el.members && isWaterArea(t)) {
-      const outs = el.members.filter(m => m.role === 'outer' && m.geometry).map(m => conv(m.geometry));
-      for (const r of joinRings(outs)) scanFill([r], clip, set);
-    }
-  }
-}
-function joinRings(ways) {
-  const same = (a, b) => Math.abs(a[0] - b[0]) < 1e-7 && Math.abs(a[1] - b[1]) < 1e-7;
-  const pool = ways.map(w => w.slice()), rings = [];
-  while (pool.length) {
-    let ring = pool.shift();
-    for (let guard = 0; !same(ring[0], ring[ring.length - 1]) && guard < 5000; guard++) {
-      const end = ring[ring.length - 1];
-      const k = pool.findIndex(w => same(w[0], end) || same(w[w.length - 1], end));
-      if (k < 0) break;
-      let w = pool.splice(k, 1)[0];
-      if (!same(w[0], end)) w = w.reverse();
-      ring = ring.concat(w.slice(1));
-    }
-    rings.push(ring);
-  }
-  return rings;
-}
+// 図形をマス目に塗る処理は raster.js にある
+const R = window.Raster;
+const scanFill = (rings, clip, f) => R.scanFill(S, rings, clip, f);
+const strokeLine = (g, clip, f) => R.strokeLine(S, g, clip, f);
+const { isWaterArea, isWaterLine } = R;
+const importWater = (els, clip) => R.importWater(S, els, clip, null, i => { S.water[i] = 1; });
 function classify(t, lu) {
   const b = t.building;
   const z = RES_B.test(b) ? RES : COM_B.test(b) ? COM : IND_B.test(b) ? IND : lu || OLD;
@@ -262,81 +180,41 @@ way["leisure"="park"](${bb});
 way["landuse"~"^(residential|commercial|retail|industrial)$"](${bb}););out geom;`;
 }
 
-// ===== 東京23区：境界と海岸線 =====
-function simplify(ring) { // 15m より近い点を間引く
-  const out = [ring[0]];
-  for (const p of ring) {
-    const q = out[out.length - 1];
-    if (Math.hypot((p[0] - q[0]) * 111320, (p[1] - q[1]) * mLngAt(p[0])) > 15) out.push(p);
+// ===== 東京23区の地形 =====
+// 前もって作っておいた地形データ（data/tokyo-terrain.json。scripts/bake-tokyo.js で作る）を読む
+async function fetchTerrain(progress) {
+  const res = await fetch('data/tokyo-terrain.json');
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  const reader = res.body.getReader(), chunks = [];
+  let got = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value); got += value.length;
+    progress(got);
   }
-  out.push(ring[ring.length - 1]);
-  return out;
+  const o = JSON.parse(await new Blob(chunks).text());
+  const bin = Uint8Array.from(atob(o.cells), c => c.charCodeAt(0));
+  return { W: o.W, H: o.H, origin: o.origin, wards: o.wards, cells: R.decodeRuns(bin, o.W * o.H) };
 }
 async function loadTokyo(progress, era, terrain) {
-  const B = TOKYO_BBOX;
-  const q = `[out:json][timeout:240];
-area["name"="東京都"]["admin_level"="4"]->.t;
-relation(area.t)["boundary"="administrative"]["admin_level"="7"]["name"~"区$"];out geom;
-way["natural"="coastline"](${B});out geom;` + (terrain ? `
-(way["natural"="water"](${B});way["waterway"="riverbank"](${B});relation["natural"="water"](${B});
-way["waterway"~"^(river|canal)$"](${B}););out geom;` : '');
-  const data = await overpass(q, progress);
-  const wards = [], coast = [], waters = [];
-  for (const el of data.elements || []) {
-    const tg = el.tags || {};
-    if (tg.natural === 'coastline') coast.push(el.geometry || []);
-    else if (tg.boundary !== 'administrative') waters.push(el);
-    else if (el.type === 'relation' && el.members) {
-      const outs = el.members.filter(m => m.role === 'outer' && m.geometry).map(m => m.geometry.map(p => [p.lat, p.lon]));
-      const rings = joinRings(outs).filter(r => r.length > 3).map(simplify);
-      if (rings.length) wards.push({ name: tg.name || '', rings });
-    }
+  let T;
+  try {
+    T = await fetchTerrain(got => progress(got, '地形データ'));
+  } catch (e) { // 地形データのファイルがないときは、地図サーバーから作る（時間がかかる）
+    console.warn('地形データのファイルを読めなかったので、地図サーバーから作ります', e);
+    const data = await overpass(R.tokyoQuery(), got => progress(got, '地図サーバーから地形'));
+    T = R.buildTokyo(data.elements || [], window.EDO.exclude);
   }
-  if (wards.length < 20) throw new Error('23区の境界が見つかりませんでした（' + wards.length + '区）');
-  let s = 90, n = -90, w = 180, e = -180;
-  for (const wd of wards) for (const r of wd.rings) for (const [la, lo] of r) {
-    s = Math.min(s, la); n = Math.max(n, la); w = Math.min(w, lo); e = Math.max(e, lo);
-  }
-  const m = .004, origin = makeOrigin(n + m, w - m, (s + n) / 2);
-  const W = Math.ceil((e - w + 2 * m) * origin.mLng / CELL), H = Math.ceil((n - s + 2 * m) * origin.mLat / CELL);
-  S = newState('tokyo', W, H, origin);
+  S = newState('tokyo', T.W, T.H, T.origin);
   S.era = era; S.terrain = terrain;
   S.name = era === 'edo' ? '江戸（東京23区）' : '東京23区';
   S.year0 = era === 'edo' ? 1800 : 2027;
-  S.wards = wards;
-  const all = { x0: 0, y0: 0, x1: W, y1: H }, g = r => r.map(([la, lo]) => toGrid(la, lo));
-  wards.forEach((wd, k) => scanFill(wd.rings.map(g), all, i => { S.ward[i] = k + 1; }));
-  if (era === 'edo') {
-    const ED = window.EDO;
-    fillSea([g(ED.coast)]);
-    if (terrain) importWater(waters, all, ED.exclude);
-    for (const c of ED.canals) strokeWide(g(c.pts), c.w, all, i => { S.water[i] = 1; });
-    for (const p of ED.ponds) scanFill([g(p.ring)], all, i => { S.water[i] = 1; });
-    for (const p of ED.islands) scanFill([g(p.ring)], all, i => { S.water[i] = 0; });
-  } else {
-    fillSea(coast.map(c => c.map(p => toGrid(p.lat, p.lon))));
-    if (terrain) importWater(waters, all);
-  }
-  for (let i = 0; i < W * H; i++) if (S.ward[i]) S.chunkWard[ckOf(i)] = 1;
+  S.wards = T.wards;
+  for (let i = 0; i < T.W * T.H; i++) S.ward[i] = T.cells[i] & 31;
+  S.water.set(R.eraWater(T, era, window.EDO));
+  for (let i = 0; i < T.W * T.H; i++) if (S.ward[i]) S.chunkWard[ckOf(i)] = 1;
   if (terrain) S.loaded.fill(2); // 地形だけなら、もう全部読み込み済み
-}
-function fillSea(lines) {
-  const n = S.W * S.H, wall = new Uint8Array(n), all = { x0: 0, y0: 0, x1: S.W, y1: S.H };
-  for (const g of lines) strokeLine(g, all, i => { wall[i] = 1; });
-  const [sx, sy] = toGrid(TOKYO_SEA[0], TOKYO_SEA[1]).map(Math.floor);
-  if (sx < 0 || sy < 0 || sx >= S.W || sy >= S.H || wall[sy * S.W + sx]) return;
-  const q = new Int32Array(n), seen = new Uint8Array(n);
-  let h = 0, t = 0;
-  q[t++] = sy * S.W + sx; seen[sy * S.W + sx] = 1;
-  while (h < t) {
-    const i = q[h++], x = i % S.W;
-    for (const j of [x > 0 ? i - 1 : -1, x < S.W - 1 ? i + 1 : -1, i - S.W, i + S.W]) {
-      if (j < 0 || j >= n || seen[j] || wall[j]) continue;
-      seen[j] = 1; q[t++] = j;
-    }
-  }
-  if (t > n * .5) { console.warn('海岸線が途切れていたので、海の塗りつぶしをやめました'); return; }
-  for (let k = 0; k < t; k++) S.water[q[k]] = 1;
 }
 
 // ===== 区画の読み込み（東京23区モード） =====
@@ -1041,11 +919,10 @@ async function startTokyo() {
   if (!await okToOverwrite()) return;
   const era = document.querySelector('input[name=era]:checked').value;
   const terrain = era === 'edo' || document.querySelector('input[name=load]:checked').value === 'terrain';
-  const what = terrain ? '東京23区の地形' : '東京23区の境界と海岸線';
-  $('#loadmsg').textContent = `${what}を読み込み中…（数十秒かかることがあります）`;
+  $('#loadmsg').textContent = '東京23区の地形を読み込み中…';
   openModal('#loading');
   try {
-    await loadTokyo(got => { $('#loadmsg').textContent = `${what}を受信中… ${fmt(got / 1024)} KB`; }, era, terrain);
+    await loadTokyo((got, what) => { $('#loadmsg').textContent = `${what}を受信中… ${fmt(got / 1024)} KB`; }, era, terrain);
   } catch (e) {
     console.warn(e);
     $('#loading').hidden = true;

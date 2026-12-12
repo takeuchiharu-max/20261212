@@ -1,0 +1,36 @@
+# 東京23区の地形データ（data/tokyo-terrain.json）を作って保存する
+# GitHub の「Actions」タブ →「東京23区の地形データを作る」→「Run workflow」で動かせます
+name: 東京23区の地形データを作る
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  bake:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: 地図データを取ってくる（OpenStreetMap / Overpass API）
+        run: |
+          node -e "process.stdout.write(require('./raster.js').tokyoQuery())" > query.txt
+          for i in 1 2 3; do
+            if curl -sS --fail -m 900 --data-urlencode data@query.txt -o raw.json https://overpass-api.de/api/interpreter; then break; fi
+            echo "失敗したので1分後にもう一度試します"; sleep 60
+          done
+          ls -l raw.json
+      - name: 地形データを作る
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
+        run: node scripts/bake-tokyo.js raw.json
+      - name: リポジトリに保存する
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/tokyo-terrain.json
+          git diff --cached --quiet && exit 0
+          git commit -m "東京23区の地形データを作り直す"
+          git push
