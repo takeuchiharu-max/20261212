@@ -50,6 +50,17 @@ OpenStreetMap から**実在の道路・建物・公園・川や池**を読み�
 - `style.css` … 見た目
 - `game.js` … ゲームの仕組み（地図データの読み込み、街の計算、描画、保存）
 - `edo.js` … 江戸時代の海岸線・運河・堀・池のデータ
+- `raster.js` … 地図の図形をマス目に塗る処理（ゲームとデータ作成で共通）
+- `data/tokyo-terrain.json` … 東京23区の地形データ（区・海・川・池。建物と道路は入っていない）
+- `scripts/bake-tokyo.js` … 地形データを作るスクリプト
+
+## 地形データの作り直し方
+
+東京23区モードは、前もって作っておいた `data/tokyo-terrain.json` を読むので、すぐに始められます。
+OpenStreetMap の新しいデータで作り直したいときや、`edo.js` の `exclude`（江戸時代になかった川）を変えたときは、
+GitHub の「Actions」タブ →「東京23区の地形データを作る」→「Run workflow」を押します。
+Geofabrik の関東地方のデータから、境界・海岸線・川・池だけを取り出して作り直し、自動で保存します。
+（`edo.js` の海岸線・運河・池・島だけを変えたときは、作り直しは不要です）
 
 街のデータは、遊んでいるブラウザの中（IndexedDB）に保存されます。別のブラウザや端末には引き継がれません。
 
@@ -58,6 +69,7 @@ OpenStreetMap から**実在の道路・建物・公園・川や池**を読み�
 - 地図表示: [Leaflet](https://leafletjs.com/)
 - 地図画像: © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors © [CARTO](https://carto.com/attributions)
 - 実在の道路・建物データ: OpenStreetMap（Overpass API 経由）
+- 地形データ（`data/tokyo-terrain.json`）: © OpenStreetMap contributors。[ODbL](https://opendatacommons.org/licenses/odbl/) のもとで、Geofabrik の配布データから作成
 - 地名検索: Nominatim
 
 ## 今後のアイデア
