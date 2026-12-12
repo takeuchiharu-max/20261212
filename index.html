@@ -18,7 +18,14 @@
 <!-- スタート画面 -->
 <section id="start" class="panel">
   <h1>マチツクル</h1>
-  <p class="lead">実在の地図の上に、自分だけの街をつくろう。地図を動かして、オレンジの枠を街をつくりたい場所に合わせてください。</p>
+  <p class="lead">実在の地図の上に、自分だけの街をつくろう。</p>
+  <div class="mode-card">
+    <b>東京23区まるごと</b>
+    <p>23区全体が舞台。拡大した場所から、実在の建物と道路を読み込み、今の東京を作り替えていけます。</p>
+    <button id="goTokyo" class="primary" type="button">東京23区で遊ぶ</button>
+  </div>
+  <h2 class="sub">好きな場所（1.6km四方）で遊ぶ</h2>
+  <p class="lead">地図を動かして、オレンジの枠を街をつくりたい場所に合わせてください。</p>
   <form id="search">
     <input id="q" type="search" placeholder="地名・住所で探す（例: 金沢駅）" autocomplete="off">
     <button type="submit">検索</button>
@@ -35,7 +42,7 @@
     <label><input type="radio" name="mode" value="normal" checked> ふつう（資金 20,000 から）</label>
     <label><input type="radio" name="mode" value="sandbox"> サンドボックス（お金が無限）</label>
   </fieldset>
-  <button id="go" class="primary" type="button">この場所に街をつくる</button>
+  <button id="go" class="primary" type="button">この場所（1.6km四方）に街をつくる</button>
   <button id="cont" type="button" hidden>前回の街の続きから遊ぶ</button>
 </section>
 
@@ -47,6 +54,7 @@
     <span>人口 <strong id="pop"></strong></span>
     <span>雇用 <strong id="jobs"></strong></span>
     <span id="date"></span>
+    <span id="status" hidden></span>
   </div>
   <div class="panel rci" title="需要（上向きなら足りていない）">
     <div><div class="bar"><i id="dr"></i></div>住</div>
@@ -100,6 +108,7 @@
       <li>人が住み始めたら、働く場所として<b>商業地</b>と<b>工業地</b>をつくります。</li>
       <li>右上の「住・商・工」のバーが上に伸びているものが、今足りていないものです。</li>
       <li><b>公園</b>の近くは地価が上がり、高い建物が建ちます。工場の近くは地価が下がります。</li>
+      <li>東京23区モードでは、拡大した場所から実在の建物と道路を読み込みます。実在の建物は住宅・商業・工業に分けられ、最初から人が住み、働いています。</li>
     </ol>
     <p class="note">水の上にも建てられます（埋め立てで4倍の費用）。実在の建物は「取り壊し」で更地にできます。スクロールやピンチで拡大縮小、「見る・移動」で地図を動かせます。</p>
     <button class="primary close" type="button">閉じる</button>
