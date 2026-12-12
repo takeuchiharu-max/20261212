@@ -24,7 +24,7 @@ jobs:
                 echo "取得: $q ← $url（$i 回目）"
                 curl -sS -m 400 --data-urlencode data@$q -o "$out" "$url" || true
                 if grep -q '"elements"' "$out" && ! grep -q '"remark"' "$out"; then ok=1; break 2; fi
-                head -c 400 "$out" | tr '\n' ' ' | sed 's/<[^>]*>/ /g'; echo
+                sed 's/<[^>]*>//g' "$out" | grep -v '^\s*$' | grep -i -m5 'error\|rate\|timeout\|banned\|remark' || head -c 300 "$out"; echo
                 grep -o '"remark"[^}]*' "$out" | head -2 || true
                 sleep 20
               done
